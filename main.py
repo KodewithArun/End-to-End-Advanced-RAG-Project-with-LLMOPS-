@@ -388,6 +388,22 @@ async def list_sessions():
     return {"sessions": sessions, "total_active": len(sessions)}
 
 
+@app.get("/api/v1/sessions/{session_id}")
+async def get_session_info(session_id: str):
+    """Retrieve details for a specific session: chunk count, file list, and cached queries."""
+    from multi_doc_chat.src.document_ingestion.vector_storage import VECTOR_STORE_MANAGER
+    count = VECTOR_STORE_MANAGER.count_chunks(session_id)
+    files = VECTOR_STORE_MANAGER.list_documents(session_id)
+    rag = RAG_INSTANCES.get(session_id)
+    cached = rag.cache.size(session_id) if rag and rag.cache else 0
+    return {
+        "session_id": session_id,
+        "chunks_count": count,
+        "files": files,
+        "cached_queries": cached,
+    }
+
+
 @app.delete("/api/v1/sessions/{session_id}")
 async def delete_session(session_id: str):
     """Delete a session, freeing its vector store, cache, and disk persistence."""
@@ -402,6 +418,26 @@ async def delete_session(session_id: str):
 
     log.info("Session successfully removed from memory and disk", session_id=session_id)
     return {"success": True, "message": f"Session '{session_id}' cleared from memory and disk."}
+
+
+@app.delete("/api/v1/sessions/{session_id}/documents/{filename}")
+async def delete_session_document(session_id: str, filename: str):
+    """Delete a specific document and its vector chunks from the session."""
+    from multi_doc_chat.src.document_ingestion.vector_storage import VECTOR_STORE_MANAGER
+    deleted = VECTOR_STORE_MANAGER.delete_document(session_id, filename)
+    # Also invalidate session cache since knowledge base changed
+    rag = RAG_INSTANCES.get(session_id)
+    if rag and rag.cache:
+        rag.cache.invalidate_session(session_id)
+
+    remaining_chunks = VECTOR_STORE_MANAGER.count_chunks(session_id)
+    return {
+        "success": deleted,
+        "session_id": session_id,
+        "filename": filename,
+        "remaining_chunks": remaining_chunks,
+        "message": f"Document '{filename}' removed from knowledge base.",
+    }
 
 
 @app.get("/api/v1/alerts", response_model=AlertsResponse)

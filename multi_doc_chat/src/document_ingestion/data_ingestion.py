@@ -81,6 +81,7 @@ def load_persisted_vector_store(
 
 def delete_persisted_vector_store(session_id: str, index_dir: Optional[Path] = None) -> bool:
     """Remove persisted vector store file from disk and clear from Qdrant vector store."""
+    import shutil
     deleted = False
     target_path = get_index_path(session_id, index_dir)
     if target_path.exists():
@@ -90,6 +91,16 @@ def delete_persisted_vector_store(session_id: str, index_dir: Optional[Path] = N
             deleted = True
         except Exception as e:
             log.error("Failed to delete vector store file", error=str(e), session_id=session_id)
+
+    # Clean up uploaded session files
+    sess_temp_dir = Path("data") / session_id
+    if sess_temp_dir.exists():
+        try:
+            shutil.rmtree(sess_temp_dir, ignore_errors=True)
+            deleted = True
+            log.info("Deleted session temporary upload folder", session_id=session_id)
+        except Exception:
+            pass
 
     # Also delete from distributed VectorStoreManager
     if VECTOR_STORE_MANAGER.delete_session(session_id):
