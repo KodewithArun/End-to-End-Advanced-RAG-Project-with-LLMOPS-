@@ -12,6 +12,7 @@ from multi_doc_chat.utils.document_ops import load_documents
 from multi_doc_chat.src.document_ingestion.vector_storage import (
     VECTOR_STORE_MANAGER,
 )
+from multi_doc_chat.security.guardrails import audit_and_sanitize_documents
 from datetime import datetime
 import uuid
 import sys
@@ -183,6 +184,10 @@ class ChatIngestor:
             self.temp_dir = self.temp_base / self.session_id if self.use_session else self.temp_base
             self.temp_dir.mkdir(parents=True, exist_ok=True)
 
+            # Security audit state
+            self.security_warnings: List[str] = []
+            self.security_scan_status: str = "clean"
+
             log.info(
                 "ChatIngestor initialized (In-Memory with Disk Persistence)",
                 session_id=self.session_id,
@@ -219,6 +224,13 @@ class ChatIngestor:
                 raise ValueError("No valid documents loaded from provided files")
 
             chunks = self._split(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+
+            # Security Inspection: Defang indirect prompt injections before indexing
+            chunks, warnings = audit_and_sanitize_documents(chunks)
+            self.security_warnings = warnings
+            self.security_scan_status = "suspicious" if warnings else "clean"
+            if warnings:
+                log.warning("Indirect prompt injection signatures quarantined", warnings=warnings, session_id=self.session_id)
 
             # 1. Index into Distributed VectorStoreManager (Qdrant with session isolation)
             try:

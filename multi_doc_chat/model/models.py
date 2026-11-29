@@ -51,6 +51,8 @@ class IngestResponse(BaseModel):
     files: List[str]
     chunks_count: int
     message: str
+    security_scan_status: str = Field(default="clean", description="'clean' or 'suspicious'")
+    security_warnings: List[str] = Field(default=[], description="List of detected adversarial or injection warnings")
 
 
 class HealthResponse(BaseModel):
