@@ -84,12 +84,19 @@ async def logging_and_timing_middleware(request: Request, call_next):
 
 
 # 3. Redis Sliding-Window Rate Limiting Middleware
+RATE_LIMIT_EXEMPT_PATHS = {
+    "/api/v1/alerts",
+    "/api/v1/cache/stats",
+    "/api/v1/ratelimit/reset",
+}
+
+
 @app.middleware("http")
 async def rate_limiting_middleware(request: Request, call_next):
     if (
         not RATE_LIMITER.enabled
         or API_KEY_VALIDATOR.is_exempt(request.url.path)
-        or request.url.path == "/api/v1/ratelimit/reset"
+        or request.url.path in RATE_LIMIT_EXEMPT_PATHS
     ):
         return await call_next(request)
 
