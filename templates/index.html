@@ -248,7 +248,15 @@
                         </svg>
                         Indexed Library
                     </h3>
-                    <span id="chunks-badge" class="text-xs sm:text-sm bg-zinc-100 text-zinc-700 font-mono font-medium px-2.5 py-0.5 rounded">0 chunks</span>
+                    <div class="flex items-center gap-2">
+                        <span id="chunks-badge" class="text-xs sm:text-sm bg-zinc-100 text-zinc-700 font-mono font-medium px-2.5 py-0.5 rounded">0 chunks</span>
+                        <button id="clear-kb-btn" onclick="clearKnowledgeBase()" title="Delete all documents from this knowledge base" class="text-xs text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2 py-1 rounded-lg border border-transparent hover:border-rose-200 transition hidden cursor-pointer flex items-center gap-1 font-medium">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                            </svg>
+                            <span>Clear</span>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Document List Container -->
@@ -417,17 +425,11 @@
             document.getElementById("session-display").innerText = sessionId;
             chatHistory = [];
             indexedFiles = [];
-            docCounter.innerText = "0 indexed";
-            chunksBadge.innerText = "0 chunks";
-            indexedFilesList.innerHTML = `
-                <div id="empty-library-hint" class="py-8 text-center text-zinc-500">
-                    <p class="text-sm font-medium">No documents indexed in this session yet.</p>
-                    <p class="text-xs text-zinc-400 mt-1">Upload files above to begin.</p>
-                </div>`;
             renderEmptyWelcome();
             uploadStatus.classList.add("hidden");
             selectedFilesDiv.innerHTML = "";
             fileInput.value = "";
+            fetchSessionDetails();
         };
 
         // File Drag & Drop Handlers
@@ -502,27 +504,9 @@
                     } else {
                         uploadStatus.innerHTML = `<span class="text-emerald-700 font-semibold">Successfully indexed ${data.files.length} file(s) (${data.chunks_count} chunks)</span>`;
                     }
-                    docCounter.innerText = `${data.files.length} indexed`;
-                    chunksBadge.innerText = `${data.chunks_count} chunks`;
-                    
-                    // Render Indexed Files List
-                    indexedFilesList.innerHTML = "";
-                    data.files.forEach(filename => {
-                        const statusBadge = data.security_scan_status === "suspicious"
-                            ? `<span class="text-[11px] text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded font-semibold">Defanged</span>`
-                            : `<span class="text-xs text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded font-semibold">Ready</span>`;
-
-                        indexedFilesList.innerHTML += `
-                            <div class="flex items-center justify-between p-2.5 rounded-lg bg-zinc-50 border border-zinc-200">
-                                <div class="flex items-center gap-2 truncate">
-                                    <svg class="w-4 h-4 text-zinc-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-                                    </svg>
-                                    <span class="truncate font-mono text-xs sm:text-sm text-zinc-800 font-medium">${escapeHtml(filename)}</span>
-                                </div>
-                                ${statusBadge}
-                            </div>`;
-                    });
+                    selectedFilesDiv.innerHTML = "";
+                    fileInput.value = "";
+                    await fetchSessionDetails();
                 } else {
                     uploadStatus.innerHTML = `<span class="text-rose-700 font-medium">${escapeHtml(data.detail || "Indexing failed")}</span>`;
                 }
@@ -1116,16 +1100,128 @@
             }
         }
 
-        // Initialize alerts & cache state on page load
+        // ==========================================
+        // Knowledge Base Management (Fetch & Delete)
+        // ==========================================
+        async function fetchSessionDetails() {
+            try {
+                const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                renderSessionLibrary(data.files || [], data.chunks_count || 0);
+            } catch (err) {
+                console.debug("Session details fetch error:", err);
+            }
+        }
+
+        function renderSessionLibrary(files, chunksCount) {
+            indexedFiles = files;
+            if (docCounter) docCounter.innerText = `${files.length} indexed`;
+            if (chunksBadge) chunksBadge.innerText = `${chunksCount} chunks`;
+
+            const clearKbBtn = document.getElementById("clear-kb-btn");
+            if (clearKbBtn) {
+                if (chunksCount > 0 || files.length > 0) {
+                    clearKbBtn.classList.remove("hidden");
+                } else {
+                    clearKbBtn.classList.add("hidden");
+                }
+            }
+
+            if (!indexedFilesList) return;
+
+            if (!files || files.length === 0) {
+                indexedFilesList.innerHTML = `
+                    <div id="empty-library-hint" class="py-8 text-center text-zinc-500">
+                        <p class="text-sm font-medium">No documents indexed in this session yet.</p>
+                        <p class="text-xs text-zinc-400 mt-1">Upload files above to begin.</p>
+                    </div>`;
+                return;
+            }
+
+            indexedFilesList.innerHTML = "";
+            files.forEach(filename => {
+                const safeName = escapeHtml(filename);
+                indexedFilesList.innerHTML += `
+                    <div class="flex items-center justify-between p-2.5 rounded-lg bg-zinc-50 border border-zinc-200 group hover:border-zinc-300 transition">
+                        <div class="flex items-center gap-2 truncate min-w-0 pr-2">
+                            <svg class="w-4 h-4 text-zinc-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                            </svg>
+                            <span class="truncate font-mono text-xs sm:text-sm text-zinc-800 font-medium" title="${safeName}">${safeName}</span>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <span class="text-[11px] text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded font-semibold">Indexed</span>
+                            <button onclick="deleteSingleDocument('${safeName.replace(/'/g, "\\'")}')" title="Delete ${safeName} from knowledge base" class="text-zinc-400 hover:text-rose-600 p-1 rounded hover:bg-rose-50 transition cursor-pointer">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>`;
+            });
+        }
+
+        async function clearKnowledgeBase() {
+            if (!confirm("Are you sure you want to delete all indexed documents from this session's knowledge base? This action will permanently remove all vectors from the vector database.")) {
+                return;
+            }
+            const clearKbBtn = document.getElementById("clear-kb-btn");
+            if (clearKbBtn) clearKbBtn.disabled = true;
+            try {
+                const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+                const data = await res.json();
+                if (res.ok) {
+                    uploadStatus.classList.remove("hidden");
+                    uploadStatus.innerHTML = `<span class="text-emerald-700 font-medium">Knowledge base cleared successfully.</span>`;
+                    setTimeout(() => uploadStatus.classList.add("hidden"), 3000);
+                    await fetchSessionDetails();
+                    chatHistory = [];
+                    renderEmptyWelcome();
+                } else {
+                    alert(data.detail || "Failed to clear knowledge base.");
+                }
+            } catch (err) {
+                alert("Network error: " + err.message);
+            } finally {
+                if (clearKbBtn) clearKbBtn.disabled = false;
+            }
+        }
+
+        async function deleteSingleDocument(filename) {
+            if (!confirm(`Delete "${filename}" and its vector chunks from the knowledge base?`)) {
+                return;
+            }
+            try {
+                const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/documents/${encodeURIComponent(filename)}`, {
+                    method: "DELETE"
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    uploadStatus.classList.remove("hidden");
+                    uploadStatus.innerHTML = `<span class="text-emerald-700 font-medium">Deleted "${escapeHtml(filename)}".</span>`;
+                    setTimeout(() => uploadStatus.classList.add("hidden"), 3000);
+                    await fetchSessionDetails();
+                } else {
+                    alert(data.detail || "Failed to delete document.");
+                }
+            } catch (err) {
+                alert("Network error: " + err.message);
+            }
+        }
+
+        // Initialize alerts, cache, & session library on page load
         document.addEventListener("DOMContentLoaded", () => {
             fetchAlerts();
             fetchCacheStats();
+            fetchSessionDetails();
             // Periodically refresh alerts & cache stats every 15 seconds
             setInterval(fetchAlerts, 15000);
             setInterval(fetchCacheStats, 15000);
         });
         fetchAlerts();
         fetchCacheStats();
+        fetchSessionDetails();
     </script>
 
     <!-- Alerts & Observability Slide-Over Drawer Component -->

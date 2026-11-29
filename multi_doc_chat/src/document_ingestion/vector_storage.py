@@ -293,6 +293,108 @@ class VectorStoreManager:
         sessions.update(self.in_memory_stores.keys())
         return sorted(list(sessions))
 
+    def list_documents(self, session_id: str) -> List[str]:
+        """List filenames of documents indexed for this session."""
+        files = set()
+        if self.backend == "qdrant" and self.client is not None:
+            try:
+                res, _ = self.client.scroll(
+                    collection_name=self.collection_name,
+                    scroll_filter=self._build_session_filter(session_id),
+                    limit=1000,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                for point in res:
+                    if point.payload and "metadata" in point.payload:
+                        source = point.payload["metadata"].get("source")
+                        if source:
+                            files.add(Path(source).name)
+            except Exception as e:
+                log.debug("Scroll documents notice", error=str(e))
+
+        if session_id in self.in_memory_stores:
+            vs = self.in_memory_stores[session_id]
+            if hasattr(vs, "store") and isinstance(vs.store, dict):
+                for v in vs.store.values():
+                    src = getattr(v, "metadata", {}).get("source")
+                    if src:
+                        files.add(Path(src).name)
+
+        # Check local files directory
+        sess_dir = Path("data") / session_id
+        if sess_dir.exists():
+            for f in sess_dir.iterdir():
+                if f.is_file():
+                    files.add(f.name)
+
+        return sorted(list(files))
+
+    def delete_document(self, session_id: str, filename: str) -> bool:
+        """Delete vectors and disk files belonging to a specific document inside a session."""
+        fname = Path(filename).name
+        deleted = False
+        if self.backend == "qdrant" and self.client is not None:
+            try:
+                doc_filter = models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="metadata.session_id",
+                            match=models.MatchValue(value=session_id),
+                        ),
+                        models.FieldCondition(
+                            key="metadata.source",
+                            match=models.MatchText(text=fname),
+                        ),
+                    ]
+                )
+                self.client.delete(
+                    collection_name=self.collection_name,
+                    points_selector=models.FilterSelector(filter=doc_filter),
+                )
+                deleted = True
+                log.info("Deleted document vectors from Qdrant", session_id=session_id, filename=fname)
+            except Exception as e:
+                log.error("Failed to delete document from Qdrant", error=str(e), session_id=session_id, filename=fname)
+
+        if session_id in self.in_memory_stores:
+            vs = self.in_memory_stores[session_id]
+            if hasattr(vs, "store") and isinstance(vs.store, dict):
+                keys_to_del = [
+                    k for k, v in vs.store.items()
+                    if fname in str(getattr(v, "metadata", {}).get("source", ""))
+                ]
+                for k in keys_to_del:
+                    del vs.store[k]
+                    deleted = True
+
+        try:
+            from multi_doc_chat.src.document_ingestion.data_ingestion import SESSION_VECTOR_STORES
+            if session_id in SESSION_VECTOR_STORES:
+                vs = SESSION_VECTOR_STORES[session_id]
+                if hasattr(vs, "store") and isinstance(vs.store, dict):
+                    keys_to_del = [
+                        k for k, v in vs.store.items()
+                        if fname in str(getattr(v, "metadata", {}).get("source", ""))
+                    ]
+                    for k in keys_to_del:
+                        del vs.store[k]
+                        deleted = True
+        except Exception:
+            pass
+
+        # Remove matching file from disk
+        sess_dir = Path("data") / session_id
+        target_file = sess_dir / fname
+        if target_file.exists():
+            try:
+                target_file.unlink()
+                deleted = True
+            except Exception:
+                pass
+
+        return deleted
+
     def has_session(self, session_id: str) -> bool:
         """Check if any vectors exist for the given session."""
         return self.count_chunks(session_id) > 0

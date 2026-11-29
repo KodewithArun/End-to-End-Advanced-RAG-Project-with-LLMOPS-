@@ -79,3 +79,36 @@ def test_upload_with_indirect_prompt_injection_warning(client):
     assert len(data["security_warnings"]) > 0
     assert any("INSTRUCTION_OVERRIDE" in w or "SYSTEM_PROMPT_EXFILTRATION" in w for w in data["security_warnings"])
 
+
+def test_session_info_and_deletion_lifecycle(client):
+    """Test retrieving session details, deleting a single document, and clearing the entire knowledge base."""
+    file1 = ("report_alpha.txt", io.BytesIO(b"Alpha report content with relevant operational data."), "text/plain")
+    file2 = ("report_beta.txt", io.BytesIO(b"Beta report content discussing technical metrics."), "text/plain")
+    files = [("files", file1), ("files", file2)]
+    session_id = "lifecycle_test_sess"
+
+    # 1. Ingest
+    ingest_resp = client.post("/api/v1/ingest", files=files, data={"session_id": session_id})
+    assert ingest_resp.status_code == 200
+
+    # 2. GET session info
+    info_resp = client.get(f"/api/v1/sessions/{session_id}")
+    assert info_resp.status_code == 200
+    info = info_resp.json()
+    assert info["session_id"] == session_id
+    assert info["chunks_count"] >= 2
+    assert len(info["files"]) >= 1
+
+    # 3. DELETE single document
+    doc_to_delete = info["files"][0]
+    del_doc_resp = client.delete(f"/api/v1/sessions/{session_id}/documents/{doc_to_delete}")
+    assert del_doc_resp.status_code == 200
+    del_data = del_doc_resp.json()
+    assert del_data["success"] is True
+
+    # 4. DELETE entire session
+    clear_resp = client.delete(f"/api/v1/sessions/{session_id}")
+    assert clear_resp.status_code == 200
+    assert clear_resp.json()["success"] is True
+
+
