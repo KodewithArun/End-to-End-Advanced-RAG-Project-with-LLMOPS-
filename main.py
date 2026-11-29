@@ -206,13 +206,23 @@ async def ingest_documents(
         vs = get_session_vector_store(sid)
         chunk_count = len(vs.store) if vs and hasattr(vs, "store") else len(file_names)
 
-        log.info("Files successfully ingested via API", session_id=sid, files=file_names)
+        sec_status = getattr(ingestor, "security_scan_status", "clean")
+        sec_warnings = getattr(ingestor, "security_warnings", [])
+
+        if sec_status == "suspicious":
+            ALERT_MANAGER.record_pipeline_error(
+                f"Security Alert: Potential indirect prompt injection quarantined in {', '.join(file_names)}"
+            )
+
+        log.info("Files successfully ingested via API", session_id=sid, files=file_names, security_status=sec_status)
 
         return IngestResponse(
             session_id=sid,
             files=file_names,
             chunks_count=chunk_count,
             message=f"Successfully indexed {len(file_names)} file(s) into In-Memory Vector Store.",
+            security_scan_status=sec_status,
+            security_warnings=sec_warnings,
         )
     except Exception as e:
         log.error("API ingestion failed", error=str(e))
