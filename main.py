@@ -39,13 +39,17 @@ from multi_doc_chat.observability import (
 from multi_doc_chat.exception.custom_exception import DocumentPortalException
 from multi_doc_chat.logger import GLOBAL_LOGGER as log
 from multi_doc_chat.utils.config_loader import load_config
+from multi_doc_chat.security import SlidingWindowRateLimiter, APIKeyValidator
 
 # Initialize FastAPI App
 app = FastAPI(
     title="Document Knowledge Workspace API",
     description="Enterprise-grade Document Intelligence API with In-Memory Vector Indexing, Semantic Retrieval, and Asynchronous Streaming.",
-    version="1.0.0",
+    version="2.2.0",
 )
+
+RATE_LIMITER = SlidingWindowRateLimiter.from_config()
+API_KEY_VALIDATOR = APIKeyValidator.from_config()
 
 # -------------------------------------------------------------
 # Middleware Configuration
@@ -77,6 +81,70 @@ async def logging_and_timing_middleware(request: Request, call_next):
     )
     response.headers["X-Process-Time-Ms"] = str(round(duration_ms, 2))
     return response
+
+
+# 3. Redis Sliding-Window Rate Limiting Middleware
+@app.middleware("http")
+async def rate_limiting_middleware(request: Request, call_next):
+    if (
+        not RATE_LIMITER.enabled
+        or API_KEY_VALIDATOR.is_exempt(request.url.path)
+        or request.url.path == "/api/v1/ratelimit/reset"
+    ):
+        return await call_next(request)
+
+    # Determine rate limit key: API key if present, otherwise client IP
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    api_key = request.headers.get("X-API-Key")
+    identifier = f"key:{api_key}" if api_key else f"ip:{client_ip}"
+
+    res = RATE_LIMITER.is_rate_limited(identifier)
+    if not res.allowed:
+        ALERT_MANAGER.record_pipeline_error(f"Rate Limit Exceeded: {identifier} reached {res.limit} req/min")
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={
+                "detail": f"Rate limit exceeded. Maximum {res.limit} requests per minute allowed.",
+                "retry_after_seconds": res.reset_seconds,
+            },
+            headers={
+                "Retry-After": str(res.reset_seconds),
+                "X-RateLimit-Limit": str(res.limit),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(res.reset_seconds),
+            },
+        )
+
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(res.limit)
+    response.headers["X-RateLimit-Remaining"] = str(res.remaining)
+    response.headers["X-RateLimit-Reset"] = str(res.reset_seconds)
+    return response
+
+
+# 4. API Key Authentication Guard Middleware
+@app.middleware("http")
+async def api_key_auth_middleware(request: Request, call_next):
+    if not API_KEY_VALIDATOR.enabled or API_KEY_VALIDATOR.is_exempt(request.url.path):
+        return await call_next(request)
+
+    # Validate X-API-Key or Authorization: Bearer
+    candidate_key = request.headers.get("X-API-Key")
+    if not candidate_key:
+        auth_hdr = request.headers.get("Authorization")
+        if auth_hdr and auth_hdr.startswith("Bearer "):
+            candidate_key = auth_hdr[7:].strip()
+
+    if not API_KEY_VALIDATOR.validate_key(candidate_key):
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={
+                "detail": "Invalid or missing API Key. Provide a valid 'X-API-Key' or 'Authorization: Bearer <key>' header."
+            },
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+    return await call_next(request)
 
 
 # -------------------------------------------------------------
@@ -487,6 +555,27 @@ async def reset_cache_stats():
     cache = TieredSemanticCache.from_config()
     cache.reset_stats()
     return {"success": True, "message": "Semantic cache telemetry metrics reset successfully."}
+
+
+@app.get("/api/v1/ratelimit/status")
+async def get_ratelimit_status(request: Request):
+    """Retrieve current rate limiter configuration and status."""
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    api_key = request.headers.get("X-API-Key")
+    identifier = f"key:{api_key}" if api_key else f"ip:{client_ip}"
+    return {
+        "enabled": RATE_LIMITER.enabled,
+        "default_limit": RATE_LIMITER.default_limit,
+        "window_seconds": RATE_LIMITER.window_seconds,
+        "identifier": identifier,
+    }
+
+
+@app.post("/api/v1/ratelimit/reset")
+async def reset_ratelimit():
+    """Reset all active sliding-window rate limit counters."""
+    RATE_LIMITER.reset()
+    return {"success": True, "message": "Rate limits reset successfully."}
 
 
 # Auto-restore persisted sessions on application startup

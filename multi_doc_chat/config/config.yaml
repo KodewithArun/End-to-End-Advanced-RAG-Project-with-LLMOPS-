@@ -44,3 +44,12 @@ alerting:
   latency_threshold_ms: 2500.0
   low_score_threshold: 0.60
   max_buffered_alerts: 100
+
+rate_limiting:
+  enabled: true
+  default_limit: 60
+  window_seconds: 60
+
+api_key_auth:
+  enabled: false
+  keys: []
