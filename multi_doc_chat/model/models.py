@@ -28,6 +28,7 @@ class ChatResponse(BaseModel):
     query: str
     answer: str
     cache_hit: bool = False
+    cache_tier: Optional[str] = None
     latency_ms: float
     run_id: Optional[str] = None
 
@@ -66,3 +67,17 @@ class HealthResponse(BaseModel):
 class AlertsResponse(BaseModel):
     statistics: dict
     recent_alerts: list
+
+
+class CacheStatsResponse(BaseModel):
+    total_queries: int = Field(default=0, description="Total cache lookup queries executed")
+    total_hits: int = Field(default=0, description="Total queries served from cache")
+    hits_l1: int = Field(default=0, description="Total Tier-1 exact match cache hits")
+    hits_l2: int = Field(default=0, description="Total Tier-2 vector similarity cache hits")
+    misses: int = Field(default=0, description="Total cache misses requiring full RAG/LLM synthesis")
+    hit_rate_pct: float = Field(default=0.0, description="Cache hit percentage (0.0 - 100.0%)")
+    cached_entries: int = Field(default=0, description="Current number of cached entries")
+    estimated_latency_saved_ms: float = Field(default=0.0, description="Estimated total latency saved in milliseconds")
+    estimated_cost_saved_usd: float = Field(default=0.0, description="Estimated LLM API cost saved in USD")
+    redis_connected: bool = Field(default=False, description="Whether Redis distributed caching is active")
+

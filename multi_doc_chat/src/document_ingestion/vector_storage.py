@@ -36,6 +36,10 @@ class SessionVectorStoreProxy:
             return self.manager.vector_store.similarity_search(query, k=k, filter=q_filter, **kwargs)
         return []
 
+    def dump(self, path: Optional[str] = None) -> None:
+        """Durability no-op: persistence is handled natively by Qdrant distributed storage."""
+        log.debug("SessionVectorStoreProxy.dump (native Qdrant persistence)", session_id=self.session_id, path=path)
+
     @property
     def store(self):
         """Simulate .store dict for backward-compatibility with chunk counter."""

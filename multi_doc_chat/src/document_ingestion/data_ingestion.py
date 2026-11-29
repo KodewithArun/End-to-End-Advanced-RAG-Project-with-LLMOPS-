@@ -37,18 +37,23 @@ def get_index_path(session_id: str, index_dir: Optional[Path] = None) -> Path:
 
 def persist_session_vector_store(
     session_id: str,
-    vector_store: InMemoryVectorStore,
+    vector_store: Any,
     index_dir: Optional[Path] = None,
-) -> Path:
+) -> Optional[Path]:
     """Persist an in-memory vector store to disk for cross-restart durability."""
+    # If the store does not support dump (or is managed by VectorStoreManager), persistence is handled externally
+    if not hasattr(vector_store, "dump"):
+        log.info("Vector store does not require disk dump (managed externally)", session_id=session_id)
+        return None
+
     target_path = get_index_path(session_id, index_dir)
     try:
         vector_store.dump(str(target_path))
         log.info("Vector store persisted to disk", session_id=session_id, path=str(target_path))
         return target_path
     except Exception as e:
-        log.error("Failed to persist vector store", error=str(e), session_id=session_id)
-        raise DocumentPortalException("Vector store persistence failed", sys)
+        log.warning("Vector store persistence notice (continuing)", error=str(e), session_id=session_id)
+        return None
 
 
 def load_persisted_vector_store(
@@ -222,17 +227,21 @@ class ChatIngestor:
                 log.warning("VectorStoreManager indexing notice", error=str(ve))
 
             # 2. Maintain in-memory vector store & disk persistence
-            if self.session_id in SESSION_VECTOR_STORES:
-                vector_store = SESSION_VECTOR_STORES[self.session_id]
-                vector_store.add_documents(chunks)
+            existing_vs = SESSION_VECTOR_STORES.get(self.session_id)
+            if existing_vs is not None and isinstance(existing_vs, InMemoryVectorStore):
+                existing_vs.add_documents(chunks)
+                vector_store = existing_vs
                 log.info("Added documents to existing in-memory vector store", count=len(chunks), session_id=self.session_id)
+            elif existing_vs is not None and hasattr(existing_vs, "manager"):
+                # Already indexed in VectorStoreManager in step 1!
+                vector_store = existing_vs
             else:
                 vector_store = InMemoryVectorStore.from_documents(chunks, self.emb)
                 SESSION_VECTOR_STORES[self.session_id] = vector_store
                 log.info("Created new in-memory vector store", count=len(chunks), session_id=self.session_id)
 
-            # Persist vector store to disk if persistence is enabled
-            if self.persist:
+            # Persist vector store to disk if persistence is enabled (for in-memory stores)
+            if self.persist and isinstance(vector_store, InMemoryVectorStore):
                 persist_session_vector_store(self.session_id, vector_store, self.index_dir)
 
             # Return isolated retriever from VectorStoreManager or local store

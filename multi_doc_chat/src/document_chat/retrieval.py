@@ -133,21 +133,37 @@ class ConversationalRAG:
             # 1. Semantic Cache check with multi-turn context resolution
             query_emb = None
             if self.enable_cache and self.cache is not None:
+                has_history = bool(chat_history)
                 # Fast path: check direct user input embedding
                 query_emb = self.embeddings.embed_query(user_input)
-                cache_hit = self.cache.lookup_detailed(query_emb, query=user_input, session_id=sid)
+                cache_hit = self.cache.lookup_detailed(
+                    query_emb,
+                    query=user_input,
+                    session_id=sid,
+                    record_stat=not has_history,
+                )
 
                 # Contextual fallback: if direct missed and conversation history exists, rewrite
-                if not cache_hit and chat_history:
+                if not cache_hit and has_history:
                     try:
                         resolved_query = self._rewrite_query(user_input, chat_history)
                         if resolved_query != user_input:
                             resolved_emb = self.embeddings.embed_query(resolved_query)
-                            cache_hit = self.cache.lookup_detailed(resolved_emb, query=resolved_query, session_id=sid)
+                            cache_hit = self.cache.lookup_detailed(
+                                resolved_emb,
+                                query=resolved_query,
+                                session_id=sid,
+                                record_stat=True,
+                            )
                             if cache_hit:
                                 query_emb = resolved_emb
+                        else:
+                            self.cache.record_lookup(hit=False, tier=None)
                     except Exception:
-                        pass
+                        self.cache.record_lookup(hit=False, tier=None)
+                elif cache_hit and has_history:
+                    # Record hit that was deferred during fast path
+                    self.cache.record_lookup(hit=True, tier=cache_hit[3])
 
                 if cache_hit:
                     cached_answer, score, matched_q, tier = cache_hit
@@ -219,21 +235,37 @@ class ConversationalRAG:
             # 1. Semantic Cache check with multi-turn context resolution
             query_emb = None
             if self.enable_cache and self.cache is not None:
+                has_history = bool(chat_history)
                 # Fast path: check direct user input embedding
                 query_emb = self.embeddings.embed_query(user_input)
-                cache_hit = self.cache.lookup_detailed(query_emb, query=user_input, session_id=sid)
+                cache_hit = self.cache.lookup_detailed(
+                    query_emb,
+                    query=user_input,
+                    session_id=sid,
+                    record_stat=not has_history,
+                )
 
                 # Contextual fallback: if direct missed and conversation history exists, rewrite
-                if not cache_hit and chat_history:
+                if not cache_hit and has_history:
                     try:
                         resolved_query = await self._arewrite_query(user_input, chat_history)
                         if resolved_query != user_input:
                             resolved_emb = self.embeddings.embed_query(resolved_query)
-                            cache_hit = self.cache.lookup_detailed(resolved_emb, query=resolved_query, session_id=sid)
+                            cache_hit = self.cache.lookup_detailed(
+                                resolved_emb,
+                                query=resolved_query,
+                                session_id=sid,
+                                record_stat=True,
+                            )
                             if cache_hit:
                                 query_emb = resolved_emb
+                        else:
+                            self.cache.record_lookup(hit=False, tier=None)
                     except Exception:
-                        pass
+                        self.cache.record_lookup(hit=False, tier=None)
+                elif cache_hit and has_history:
+                    # Record hit that was deferred during fast path
+                    self.cache.record_lookup(hit=True, tier=cache_hit[3])
 
                 if cache_hit:
                     cached_answer, score, matched_q, tier = cache_hit

@@ -120,3 +120,67 @@ def test_vector_store_manager_session_isolation(tmp_path):
     manager.delete_session("sess_01")
     assert manager.count_chunks("sess_01") == 0
     assert manager.count_chunks("sess_02") == 1
+
+
+def test_cache_telemetry_hit_miss_recording():
+    """Verify that TieredSemanticCache tracks hits, misses, and hit ratios accurately."""
+    cache = TieredSemanticCache(similarity_threshold=0.85)
+    cache.reset_stats()
+    sess_id = "test_telemetry_sess"
+
+    # Initial stats should be zero
+    stats_0 = cache.get_stats()
+    assert stats_0["total_queries"] == 0
+    assert stats_0["total_hits"] == 0
+    assert stats_0["hits_l1"] == 0
+    assert stats_0["hits_l2"] == 0
+    assert stats_0["misses"] == 0
+    assert stats_0["hit_rate_pct"] == 0.0
+
+    # Store sample query
+    vec = [1.0, 0.0, 0.0, 0.0]
+    cache.store("What is LLMOps?", vec, "LLMOps is operational management of LLMs.", session_id=sess_id)
+
+    # 1. Exact match lookup (L1 hit)
+    hit1 = cache.lookup_detailed(vec, query="What is LLMOps?", session_id=sess_id)
+    assert hit1 is not None
+    assert hit1[3] == "L1"
+
+    stats_1 = cache.get_stats()
+    assert stats_1["total_queries"] == 1
+    assert stats_1["hits_l1"] == 1
+    assert stats_1["total_hits"] == 1
+    assert stats_1["misses"] == 0
+    assert stats_1["hit_rate_pct"] == 100.0
+    assert stats_1["estimated_latency_saved_ms"] > 0
+
+    # 2. Semantic vector match lookup (L2 hit)
+    sem_vec = [0.95, 0.05, 0.0, 0.0]
+    hit2 = cache.lookup_detailed(sem_vec, query="Explain LLMOps in detail", session_id=sess_id)
+    assert hit2 is not None
+    assert hit2[3] == "L2"
+
+    stats_2 = cache.get_stats()
+    assert stats_2["total_queries"] == 2
+    assert stats_2["hits_l2"] == 1
+    assert stats_2["total_hits"] == 2
+    assert stats_2["hit_rate_pct"] == 100.0
+
+    # 3. Unrelated query (Miss)
+    unrelated_vec = [0.0, 1.0, 0.0, 0.0]
+    miss = cache.lookup_detailed(unrelated_vec, query="What is photosynthesis?", session_id=sess_id)
+    assert miss is None
+
+    stats_3 = cache.get_stats()
+    assert stats_3["total_queries"] == 3
+    assert stats_3["total_hits"] == 2
+    assert stats_3["misses"] == 1
+    assert stats_3["hit_rate_pct"] == 66.7
+
+    # 4. Reset stats
+    cache.reset_stats()
+    stats_reset = cache.get_stats()
+    assert stats_reset["total_queries"] == 0
+    assert stats_reset["total_hits"] == 0
+    assert stats_reset["misses"] == 0
+
