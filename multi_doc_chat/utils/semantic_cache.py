@@ -18,6 +18,15 @@ class TieredSemanticCache:
     - Graceful Fallback: Seamlessly falls back to local in-memory caching if Redis is offline.
     """
 
+    # Shared global stats across instances for in-memory mode
+    _global_stats: Dict[str, Any] = {
+        "total_queries": 0,
+        "hits_l1": 0,
+        "hits_l2": 0,
+        "misses": 0,
+        "saved_latency_ms": 0.0,
+    }
+
     def __init__(
         self,
         similarity_threshold: float = 0.88,
@@ -37,6 +46,7 @@ class TieredSemanticCache:
         self.local_l1: Dict[str, str] = {}  # key -> answer
         self.local_l2: List[Dict[str, Any]] = []  # List of {"session_id": str, "corpus_version": int, "query": str, "embedding": np.ndarray, "answer": str}
         self.session_versions: Dict[str, int] = {}
+        self.stats = self._global_stats
 
         # Redis connection
         self.redis_client = None
@@ -127,16 +137,127 @@ class TieredSemanticCache:
             return 0.0
         return float(np.dot(vec1, vec2) / (norm1 * norm2))
 
+    def record_lookup(
+        self,
+        hit: bool,
+        tier: Optional[str] = None,
+        saved_latency_ms: float = 850.0,
+    ) -> None:
+        """
+        Record cache query telemetry both in local memory and in Redis (if available).
+        Tracks total queries, hits per tier, misses, and estimated saved latency.
+        """
+        self.stats["total_queries"] += 1
+        if hit:
+            if tier == "L1":
+                self.stats["hits_l1"] += 1
+            else:
+                self.stats["hits_l2"] += 1
+            self.stats["saved_latency_ms"] += saved_latency_ms
+        else:
+            self.stats["misses"] += 1
+
+        if self.redis_client is not None:
+            try:
+                pipe = self.redis_client.pipeline()
+                pipe.incr("rag:cache:stats:total_queries")
+                if hit:
+                    if tier == "L1":
+                        pipe.incr("rag:cache:stats:hits_l1")
+                    else:
+                        pipe.incr("rag:cache:stats:hits_l2")
+                    pipe.incrbyfloat("rag:cache:stats:saved_latency_ms", saved_latency_ms)
+                else:
+                    pipe.incr("rag:cache:stats:misses")
+                pipe.execute()
+            except Exception as e:
+                log.debug("Redis cache stats record notice", error=str(e))
+
+    def get_stats(self) -> Dict[str, Any]:
+        """
+        Return comprehensive cache telemetry, hit ratios, and efficiency metrics.
+        Combines Redis distributed counters when available with in-memory fallbacks.
+        """
+        total_q = self.stats.get("total_queries", 0)
+        h_l1 = self.stats.get("hits_l1", 0)
+        h_l2 = self.stats.get("hits_l2", 0)
+        misses = self.stats.get("misses", 0)
+        saved_ms = self.stats.get("saved_latency_ms", 0.0)
+
+        if self.redis_client is not None:
+            try:
+                keys = [
+                    "rag:cache:stats:total_queries",
+                    "rag:cache:stats:hits_l1",
+                    "rag:cache:stats:hits_l2",
+                    "rag:cache:stats:misses",
+                    "rag:cache:stats:saved_latency_ms",
+                ]
+                vals = self.redis_client.mget(keys)
+                if vals and vals[0] is not None:
+                    total_q = int(vals[0] or 0)
+                    h_l1 = int(vals[1] or 0)
+                    h_l2 = int(vals[2] or 0)
+                    misses = int(vals[3] or 0)
+                    saved_ms = float(vals[4] or 0.0)
+            except Exception as e:
+                log.debug("Redis get_stats notice", error=str(e))
+
+        total_hits = h_l1 + h_l2
+        hit_rate = round((total_hits / total_q * 100), 1) if total_q > 0 else 0.0
+        cost_saved = round(total_hits * 0.001, 4)
+
+        return {
+            "total_queries": total_q,
+            "total_hits": total_hits,
+            "hits_l1": h_l1,
+            "hits_l2": h_l2,
+            "misses": misses,
+            "hit_rate_pct": hit_rate,
+            "cached_entries": self.size(),
+            "estimated_latency_saved_ms": round(saved_ms, 1),
+            "estimated_cost_saved_usd": cost_saved,
+            "redis_connected": self.redis_client is not None,
+        }
+
+    def reset_stats(self) -> None:
+        """Reset all cache telemetry counters in memory and in Redis."""
+        self._global_stats["total_queries"] = 0
+        self._global_stats["hits_l1"] = 0
+        self._global_stats["hits_l2"] = 0
+        self._global_stats["misses"] = 0
+        self._global_stats["saved_latency_ms"] = 0.0
+        self.stats = self._global_stats
+
+        if self.redis_client is not None:
+            try:
+                keys = [
+                    "rag:cache:stats:total_queries",
+                    "rag:cache:stats:hits_l1",
+                    "rag:cache:stats:hits_l2",
+                    "rag:cache:stats:misses",
+                    "rag:cache:stats:saved_latency_ms",
+                ]
+                self.redis_client.delete(*keys)
+            except Exception as e:
+                log.debug("Redis reset_stats notice", error=str(e))
+
     def lookup(
         self,
         query_embedding: Union[List[float], np.ndarray],
         query: Optional[str] = None,
         session_id: str = "default",
+        record_stat: bool = True,
     ) -> Optional[Tuple[str, float, str]]:
         """
         Backward-compatible lookup returning (cached_answer, score, matched_query) or None.
         """
-        res = self.lookup_detailed(query_embedding=query_embedding, query=query, session_id=session_id)
+        res = self.lookup_detailed(
+            query_embedding=query_embedding,
+            query=query,
+            session_id=session_id,
+            record_stat=record_stat,
+        )
         if res:
             answer, score, matched_q, _ = res
             return (answer, score, matched_q)
@@ -147,6 +268,7 @@ class TieredSemanticCache:
         query_embedding: Union[List[float], np.ndarray],
         query: Optional[str] = None,
         session_id: str = "default",
+        record_stat: bool = True,
     ) -> Optional[Tuple[str, float, str, str]]:
         """
         Tiered lookup:
@@ -165,6 +287,8 @@ class TieredSemanticCache:
             # Check local L1 first
             if l1_key in self.local_l1:
                 log.info("Semantic cache L1 EXACT HIT (local)", session_id=session_id)
+                if record_stat:
+                    self.record_lookup(hit=True, tier="L1")
                 return (self.local_l1[l1_key], 1.0, query, "L1")
 
             # Check Redis L1
@@ -174,12 +298,16 @@ class TieredSemanticCache:
                     if val:
                         self.local_l1[l1_key] = val
                         log.info("Semantic cache L1 EXACT HIT (redis)", session_id=session_id)
+                        if record_stat:
+                            self.record_lookup(hit=True, tier="L1")
                         return (val, 1.0, query, "L1")
                 except Exception as re:
                     log.debug("Redis L1 lookup notice", error=str(re))
 
         # -------------------- Tier 2: Vector Semantic Match (L2) --------------------
         if not self.enable_l2 or query_embedding is None:
+            if record_stat:
+                self.record_lookup(hit=False, tier=None)
             return None
 
         query_vec = np.array(query_embedding, dtype=np.float32)
@@ -203,6 +331,8 @@ class TieredSemanticCache:
                 matched_query=best_match["query"],
                 session_id=session_id,
             )
+            if record_stat:
+                self.record_lookup(hit=True, tier="L2")
             return (best_match["answer"], best_score, best_match["query"], "L2")
 
         log.info(
@@ -210,6 +340,8 @@ class TieredSemanticCache:
             highest_score=round(best_score, 4) if best_score > 0 else 0.0,
             session_id=session_id,
         )
+        if record_stat:
+            self.record_lookup(hit=False, tier=None)
         return None
 
     def store(
@@ -264,7 +396,8 @@ class TieredSemanticCache:
             self.session_versions.clear()
             if self.redis_client is not None:
                 try:
-                    keys = self.redis_client.keys("rag:cache:*")
+                    all_keys = self.redis_client.keys("rag:cache:*")
+                    keys = [k for k in all_keys if not k.startswith("rag:cache:stats:")]
                     if keys:
                         self.redis_client.delete(*keys)
                 except Exception as re:

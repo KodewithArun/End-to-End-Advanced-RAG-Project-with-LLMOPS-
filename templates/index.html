@@ -161,6 +161,13 @@
 
             <!-- Workspace Status & Session Actions -->
             <div class="flex items-center space-x-3">
+                <!-- Semantic Cache Telemetry Trigger -->
+                <button id="cache-btn" onclick="toggleCacheDrawer(true)" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 transition shadow-sm cursor-pointer" title="Semantic Cache Telemetry & Efficiency">
+                    <span id="cache-dot" class="w-2 h-2 rounded-full bg-blue-500"></span>
+                    <span class="font-medium text-xs sm:text-sm">Cache</span>
+                    <span id="cache-badge" class="font-mono text-xs bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.5 rounded font-semibold">0% Hit</span>
+                </button>
+
                 <!-- Alerts / Monitoring Trigger -->
                 <button id="alerts-btn" onclick="toggleAlertsDrawer(true)" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-zinc-200 text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 transition shadow-sm cursor-pointer" title="Operational Alerts & Monitoring">
                     <span id="alerts-dot" class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -262,15 +269,12 @@
                         <span>Storage Mode</span>
                         <span class="text-zinc-900 font-mono font-medium">Memory + Persistent Disk</span>
                     </div>
-                    <div class="flex justify-between text-zinc-600">
-                        <span>Acceleration</span>
-                        <span class="text-zinc-900 font-mono font-medium">Cosine Similarity Cache</span>
-                    </div>
-                    <div class="flex justify-between text-zinc-600">
-                        <span>Observability</span>
-                        <span class="text-emerald-700 font-mono font-medium flex items-center gap-1.5">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span> LangSmith Active
-                        </span>
+                    <div class="flex justify-between items-center text-zinc-600">
+                        <span>Semantic Cache</span>
+                        <button onclick="toggleCacheDrawer(true)" class="text-xs font-mono font-medium text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded border border-blue-200 transition flex items-center gap-1 cursor-pointer">
+                            <span id="cache-sidebar-summary">0 hits &bull; 0%</span>
+                            <span class="text-[10px]">&rarr;</span>
+                        </button>
                     </div>
                     <div class="flex justify-between items-center text-zinc-600">
                         <span>Anomaly Alerts</span>
@@ -701,13 +705,20 @@
                         respDiv.setAttribute("data-run-id", data.run_id);
                     }
                     contentDiv.innerHTML = marked.parse(data.answer);
-                    badgeSpan.innerHTML = data.cache_hit 
-                        ? `<span class="bg-zinc-100 text-zinc-800 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs font-medium">Cached &bull; ${data.latency_ms}ms</span>`
-                        : `<span class="bg-zinc-100 text-zinc-600 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs">${data.latency_ms}ms</span>`;
+                    if (data.cache_hit) {
+                        const tierLabel = data.cache_tier === "L1" ? "⚡ L1 Exact Cache" : "🧠 L2 Semantic Cache";
+                        const tierClass = data.cache_tier === "L1"
+                            ? "bg-blue-50 text-blue-700 border border-blue-200 font-semibold"
+                            : "bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold";
+                        badgeSpan.innerHTML = `<span class="${tierClass} px-2.5 py-1 rounded-md font-mono text-xs">${tierLabel} &bull; ${data.latency_ms}ms</span>`;
+                    } else {
+                        badgeSpan.innerHTML = `<span class="bg-zinc-100 text-zinc-600 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs">Full RAG &bull; ${data.latency_ms}ms</span>`;
+                    }
 
                     chatHistory.push({ role: "human", content: query });
                     chatHistory.push({ role: "ai", content: data.answer });
                     fetchAlerts();
+                    fetchCacheStats();
                 } else {
                     contentDiv.innerHTML = `<div class="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-sm font-medium">${escapeHtml(data.detail || "Unable to retrieve relevant document passages.")}</div>`;
                 }
@@ -724,6 +735,7 @@
 
             let fullText = "";
             let isCached = false;
+            let cachedTier = null;
             let firstChunkReceived = false;
             let streamRunId = null;
             const t0 = performance.now();
@@ -770,6 +782,7 @@
                                 }
                                 if (parsed.cached) {
                                     isCached = true;
+                                    if (parsed.tier) cachedTier = parsed.tier;
                                 }
                                 if (parsed.error) {
                                     contentDiv.innerHTML = `<div class="p-4 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-sm font-medium">${escapeHtml(parsed.error)}</div>`;
@@ -785,13 +798,20 @@
                 if (!fullText.trim()) {
                     contentDiv.innerHTML = `<div class="p-4 bg-zinc-50 border border-zinc-200 rounded-xl text-zinc-600 text-sm">No matching passages found. Please ensure documents have been indexed.</div>`;
                 } else {
-                    badgeSpan.innerHTML = isCached
-                        ? `<span class="bg-zinc-100 text-zinc-800 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs font-medium">Cached &bull; ${elapsed}ms</span>`
-                        : `<span class="bg-zinc-100 text-zinc-600 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs">Streamed &bull; ${elapsed}ms</span>`;
+                    if (isCached) {
+                        const tierLabel = cachedTier === "L1" ? "⚡ L1 Exact Cache" : "🧠 L2 Semantic Cache";
+                        const tierClass = cachedTier === "L1"
+                            ? "bg-blue-50 text-blue-700 border border-blue-200 font-semibold"
+                            : "bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold";
+                        badgeSpan.innerHTML = `<span class="${tierClass} px-2.5 py-1 rounded-md font-mono text-xs">${tierLabel} &bull; ${elapsed}ms</span>`;
+                    } else {
+                        badgeSpan.innerHTML = `<span class="bg-zinc-100 text-zinc-600 border border-zinc-200 px-2.5 py-1 rounded-md font-mono text-xs">Streamed &bull; ${elapsed}ms</span>`;
+                    }
 
                     chatHistory.push({ role: "human", content: query });
                     chatHistory.push({ role: "ai", content: fullText });
                     fetchAlerts();
+                    fetchCacheStats();
                 }
 
             } catch (err) {
@@ -965,13 +985,132 @@
             }
         }
 
-        // Initialize alerts state on page load
+        /* --- Semantic Cache Telemetry & Drawer --- */
+        async function fetchCacheStats() {
+            try {
+                const res = await fetch("/api/v1/cache/stats");
+                if (!res.ok) return;
+                const stats = await res.json();
+                renderCacheStats(stats);
+            } catch (_) {}
+        }
+
+        function renderCacheStats(stats) {
+            const hitRate = stats.hit_rate_pct != null ? stats.hit_rate_pct : 0.0;
+            const totalHits = stats.total_hits || 0;
+            const totalQueries = stats.total_queries || 0;
+            const latencySaved = stats.estimated_latency_saved_ms || 0.0;
+            const costSaved = stats.estimated_cost_saved_usd || 0.0;
+
+            // Update top bar badge
+            const cacheBadge = document.getElementById("cache-badge");
+            if (cacheBadge) {
+                cacheBadge.innerText = `${hitRate}% Hit`;
+                if (hitRate >= 50.0) {
+                    cacheBadge.className = "font-mono text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold";
+                } else if (totalHits > 0) {
+                    cacheBadge.className = "font-mono text-xs bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.5 rounded font-semibold";
+                } else {
+                    cacheBadge.className = "font-mono text-xs bg-zinc-100 text-zinc-600 border border-zinc-200 px-1.5 py-0.5 rounded font-semibold";
+                }
+            }
+
+            // Update sidebar summary
+            const sidebarSummary = document.getElementById("cache-sidebar-summary");
+            if (sidebarSummary) {
+                sidebarSummary.innerText = `${totalHits} hits \u2022 ${hitRate}%`;
+            }
+
+            // Update drawer elements
+            const statHitRate = document.getElementById("stat-cache-hit-rate");
+            if (statHitRate) statHitRate.innerText = `${hitRate}%`;
+
+            const statTotalHits = document.getElementById("stat-cache-total-hits");
+            if (statTotalHits) statTotalHits.innerText = totalHits;
+
+            const statHitsSub = document.getElementById("stat-cache-hits-sub");
+            if (statHitsSub) statHitsSub.innerText = `/ ${totalQueries} queries`;
+
+            const statLatency = document.getElementById("stat-cache-latency-saved");
+            if (statLatency) {
+                statLatency.innerText = latencySaved >= 1000 ? `${(latencySaved / 1000).toFixed(1)}s` : `${Math.round(latencySaved)}ms`;
+            }
+
+            const statCost = document.getElementById("stat-cache-cost-saved");
+            if (statCost) statCost.innerText = `$${costSaved.toFixed(3)}`;
+
+            const statL1 = document.getElementById("stat-cache-l1-hits");
+            if (statL1) statL1.innerText = `${stats.hits_l1 || 0} hits (~0.5ms)`;
+
+            const statL2 = document.getElementById("stat-cache-l2-hits");
+            if (statL2) statL2.innerText = `${stats.hits_l2 || 0} hits (~15ms)`;
+
+            const statMisses = document.getElementById("stat-cache-misses");
+            if (statMisses) statMisses.innerText = `${stats.misses || 0} misses`;
+
+            const statEntries = document.getElementById("stat-cache-entries");
+            if (statEntries) statEntries.innerText = `${stats.cached_entries || 0} vectors`;
+
+            const statBackend = document.getElementById("stat-cache-backend");
+            if (statBackend) {
+                if (stats.redis_connected) {
+                    statBackend.innerText = "Redis Active";
+                    statBackend.className = "font-mono font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200";
+                } else {
+                    statBackend.innerText = "Local In-Memory";
+                    statBackend.className = "font-mono font-semibold text-zinc-700 bg-zinc-100 px-2 py-0.5 rounded border border-zinc-200";
+                }
+            }
+        }
+
+        function toggleCacheDrawer(open) {
+            const container = document.getElementById("cache-drawer-container");
+            const backdrop = document.getElementById("cache-backdrop");
+            const panel = document.getElementById("cache-panel");
+            if (!container || !backdrop || !panel) return;
+
+            if (open) {
+                fetchCacheStats();
+                container.classList.remove("hidden");
+                requestAnimationFrame(() => {
+                    backdrop.classList.remove("opacity-0");
+                    backdrop.classList.add("opacity-100");
+                    panel.classList.remove("translate-x-full");
+                    panel.classList.add("translate-x-0");
+                });
+            } else {
+                backdrop.classList.remove("opacity-100");
+                backdrop.classList.add("opacity-0");
+                panel.classList.remove("translate-x-0");
+                panel.classList.add("translate-x-full");
+                setTimeout(() => {
+                    container.classList.add("hidden");
+                }, 300);
+            }
+        }
+
+        async function resetCacheStats() {
+            if (!confirm("Are you sure you want to reset cache hit/miss analytics?")) return;
+            try {
+                const res = await fetch("/api/v1/cache/reset", { method: "POST" });
+                if (res.ok) {
+                    await fetchCacheStats();
+                }
+            } catch (err) {
+                alert("Failed to reset cache stats: " + err.message);
+            }
+        }
+
+        // Initialize alerts & cache state on page load
         document.addEventListener("DOMContentLoaded", () => {
             fetchAlerts();
-            // Periodically refresh alerts every 15 seconds
+            fetchCacheStats();
+            // Periodically refresh alerts & cache stats every 15 seconds
             setInterval(fetchAlerts, 15000);
+            setInterval(fetchCacheStats, 15000);
         });
         fetchAlerts();
+        fetchCacheStats();
     </script>
 
     <!-- Alerts & Observability Slide-Over Drawer Component -->
@@ -1060,6 +1199,124 @@
                         </svg>
                         <p class="text-sm font-semibold text-zinc-700">No active anomalies detected</p>
                         <p class="text-xs text-zinc-400 mt-1">Operational latency and user feedback are nominal.</p>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- Semantic Cache Telemetry Slide-Over Drawer Component -->
+    <div id="cache-drawer-container" class="fixed inset-0 z-50 overflow-hidden pointer-events-none hidden transition-opacity duration-300">
+        <!-- Backdrop -->
+        <div id="cache-backdrop" onclick="toggleCacheDrawer(false)" class="fixed inset-0 bg-zinc-900/40 backdrop-blur-sm pointer-events-auto opacity-0 transition-opacity duration-300"></div>
+
+        <div class="fixed inset-y-0 right-0 max-w-full flex pl-10 pointer-events-auto">
+            <div id="cache-panel" class="w-screen max-w-md bg-white border-l border-zinc-200 shadow-2xl flex flex-col transform translate-x-full transition-transform duration-300 ease-in-out">
+                
+                <!-- Drawer Header -->
+                <div class="p-5 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between">
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
+                            <h3 class="text-base font-bold text-zinc-900">Semantic Cache Telemetry</h3>
+                        </div>
+                        <p class="text-xs text-zinc-500 mt-0.5">Tiered L1 Hash + L2 Vector Cosine Similarity</p>
+                    </div>
+                    <button onclick="toggleCacheDrawer(false)" class="text-zinc-400 hover:text-zinc-700 p-1.5 rounded-lg hover:bg-zinc-200/60 transition cursor-pointer" title="Close Panel">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- Primary KPI Metrics Grid -->
+                <div class="p-5 border-b border-zinc-200 bg-white grid grid-cols-2 gap-3">
+                    <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+                        <span class="text-[11px] font-medium text-blue-700 block uppercase tracking-wider">Hit Ratio</span>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="stat-cache-hit-rate" class="text-2xl font-bold font-mono text-blue-900">0.0%</span>
+                        </div>
+                        <span class="text-[11px] text-blue-600/80 mt-0.5 block">Queries served from cache</span>
+                    </div>
+                    <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                        <span class="text-[11px] font-medium text-emerald-700 block uppercase tracking-wider">Total Cache Hits</span>
+                        <div class="flex items-baseline gap-1 mt-1">
+                            <span id="stat-cache-total-hits" class="text-2xl font-bold font-mono text-emerald-900">0</span>
+                            <span class="text-xs text-emerald-700 font-mono" id="stat-cache-hits-sub">/ 0 queries</span>
+                        </div>
+                        <span class="text-[11px] text-emerald-600/80 mt-0.5 block">Zero LLM invocations</span>
+                    </div>
+                    <div class="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200">
+                        <span class="text-[11px] font-medium text-zinc-500 block uppercase tracking-wider">Latency Saved</span>
+                        <span id="stat-cache-latency-saved" class="text-xl font-bold font-mono text-zinc-900 mt-1 block">0ms</span>
+                        <span class="text-[11px] text-zinc-500 mt-0.5 block">~850ms avg saved per hit</span>
+                    </div>
+                    <div class="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200">
+                        <span class="text-[11px] font-medium text-zinc-500 block uppercase tracking-wider">Cost Saved</span>
+                        <span id="stat-cache-cost-saved" class="text-xl font-bold font-mono text-zinc-900 mt-1 block">$0.000</span>
+                        <span class="text-[11px] text-zinc-500 mt-0.5 block">100% token cost reduction</span>
+                    </div>
+                </div>
+
+                <!-- Tier Breakdown & Storage Engine Details -->
+                <div class="px-5 py-4 bg-zinc-50/70 border-b border-zinc-200 text-xs space-y-2.5">
+                    <div class="flex items-center justify-between text-zinc-600">
+                        <span class="font-medium flex items-center gap-1.5">
+                            <span class="w-2 h-2 rounded-full bg-blue-500"></span> Tier 1 (L1 Exact Hash):
+                        </span>
+                        <span id="stat-cache-l1-hits" class="font-mono font-semibold text-zinc-800 bg-white border border-zinc-200 px-2 py-0.5 rounded">0 hits (~0.5ms)</span>
+                    </div>
+                    <div class="flex items-center justify-between text-zinc-600">
+                        <span class="font-medium flex items-center gap-1.5">
+                            <span class="w-2 h-2 rounded-full bg-indigo-500"></span> Tier 2 (L2 Semantic Cosine):
+                        </span>
+                        <span id="stat-cache-l2-hits" class="font-mono font-semibold text-zinc-800 bg-white border border-zinc-200 px-2 py-0.5 rounded">0 hits (~15ms)</span>
+                    </div>
+                    <div class="flex items-center justify-between text-zinc-600">
+                        <span class="font-medium flex items-center gap-1.5">
+                            <span class="w-2 h-2 rounded-full bg-amber-500"></span> Cache Misses (Full RAG):
+                        </span>
+                        <span id="stat-cache-misses" class="font-mono font-semibold text-zinc-800 bg-white border border-zinc-200 px-2 py-0.5 rounded">0 misses</span>
+                    </div>
+                    <div class="flex items-center justify-between text-zinc-600 pt-1 border-t border-zinc-200/60">
+                        <span class="font-medium">Active Cached Entries:</span>
+                        <span id="stat-cache-entries" class="font-mono text-zinc-800">0 vectors</span>
+                    </div>
+                    <div class="flex items-center justify-between text-zinc-600">
+                        <span class="font-medium">Distributed Storage Mode:</span>
+                        <span id="stat-cache-backend" class="font-mono font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">Redis Active</span>
+                    </div>
+                </div>
+
+                <!-- Actions Bar -->
+                <div class="px-5 py-3 border-b border-zinc-200 bg-white flex items-center justify-between gap-2">
+                    <button onclick="fetchCacheStats()" class="text-xs bg-zinc-900 hover:bg-black text-white font-medium px-3 py-1.5 rounded-lg transition shadow-sm cursor-pointer flex items-center gap-1.5">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                        </svg>
+                        Refresh Analytics
+                    </button>
+                    <button onclick="resetCacheStats()" title="Reset hit/miss telemetry counters" class="text-xs text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg transition border border-rose-200 font-medium cursor-pointer">
+                        Reset Counters
+                    </button>
+                </div>
+
+                <!-- Informational Architecture Footer -->
+                <div class="flex-1 p-5 overflow-y-auto space-y-3 workspace-scroll bg-zinc-50/40 text-xs text-zinc-600">
+                    <div class="p-3.5 rounded-xl bg-white border border-zinc-200 shadow-sm space-y-2">
+                        <h4 class="font-semibold text-zinc-900 flex items-center gap-1.5">
+                            <span>⚡ How Tiered Semantic Caching Works</span>
+                        </h4>
+                        <p class="leading-relaxed text-zinc-600">
+                            <strong>L1 Exact Hash:</strong> Instant SHA-256 match in Redis/memory in ~0.5ms. Completely bypasses embedding and vector computation.
+                        </p>
+                        <p class="leading-relaxed text-zinc-600">
+                            <strong>L2 Semantic Cosine:</strong> Compares query embeddings against historical queries. If cosine similarity &ge; 0.88, reuses verified response without invoking the LLM, reducing latency by ~98%.
+                        </p>
+                        <p class="leading-relaxed text-zinc-600">
+                            <strong>Corpus Isolation:</strong> Uploading or re-indexing documents automatically bumps the session corpus version, invalidating stale cached answers.
+                        </p>
                     </div>
                 </div>
 

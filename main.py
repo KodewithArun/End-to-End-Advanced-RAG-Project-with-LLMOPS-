@@ -27,7 +27,9 @@ from multi_doc_chat.model.models import (
     FeedbackRequest,
     FeedbackResponse,
     AlertsResponse,
+    CacheStatsResponse,
 )
+from multi_doc_chat.utils.semantic_cache import TieredSemanticCache
 from multi_doc_chat.observability import (
     is_tracing_enabled,
     get_langsmith_project,
@@ -242,7 +244,9 @@ async def chat(request: ChatRequest):
             run_id = str(cb.traced_runs[0].id)
 
     duration_ms = (time.perf_counter() - start_time) * 1000
-    cache_hit = bool(getattr(rag, "last_cache_hit", {}).get("hit", False)) or (duration_ms < 35.0)
+    last_hit_info = getattr(rag, "last_cache_hit", {})
+    cache_hit = bool(last_hit_info.get("hit", False)) or (duration_ms < 35.0)
+    cache_tier = last_hit_info.get("tier") if cache_hit else None
 
     # Operational Anomaly Check for High Latency
     ALERT_MANAGER.check_latency_anomaly(
@@ -257,6 +261,7 @@ async def chat(request: ChatRequest):
         query=request.query,
         answer=answer,
         cache_hit=cache_hit,
+        cache_tier=cache_tier,
         latency_ms=round(duration_ms, 2),
         run_id=run_id,
     )
@@ -417,6 +422,25 @@ async def receive_alert_webhook(payload: dict):
     """Ingest external alert webhooks from LangSmith rules or cloud monitoring systems."""
     log.info("External alert webhook received", payload=payload)
     return {"status": "received", "timestamp": time.time()}
+
+
+@app.get("/api/v1/cache/stats", response_model=CacheStatsResponse)
+async def get_cache_stats():
+    """
+    Return global semantic cache hit/miss analytics, efficiency ratios,
+    and estimated latency/cost savings.
+    """
+    cache = TieredSemanticCache.from_config()
+    stats = cache.get_stats()
+    return CacheStatsResponse(**stats)
+
+
+@app.post("/api/v1/cache/reset")
+async def reset_cache_stats():
+    """Reset all semantic cache telemetry metrics and hit/miss counters."""
+    cache = TieredSemanticCache.from_config()
+    cache.reset_stats()
+    return {"success": True, "message": "Semantic cache telemetry metrics reset successfully."}
 
 
 # Auto-restore persisted sessions on application startup

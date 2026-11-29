@@ -27,6 +27,7 @@ from multi_doc_chat.src.document_ingestion.data_ingestion import (
 )
 from multi_doc_chat.src.document_ingestion.vector_storage import VECTOR_STORE_MANAGER
 from multi_doc_chat.observability import ALERT_MANAGER
+from multi_doc_chat.utils.semantic_cache import TieredSemanticCache
 
 
 def _clear_redis():
@@ -47,6 +48,16 @@ def _clear_redis():
         pass
 
 
+def _reset_global_cache_stats():
+    TieredSemanticCache._global_stats = {
+        "total_queries": 0,
+        "hits_l1": 0,
+        "hits_l2": 0,
+        "misses": 0,
+        "saved_latency_ms": 0.0,
+    }
+
+
 @pytest.fixture(autouse=True)
 def reset_session_state():
     """Clear in-memory vector stores, RAG instances, Qdrant collections, and test disk indexes before and after each test."""
@@ -55,12 +66,14 @@ def reset_session_state():
     VECTOR_STORE_MANAGER.reset_all()
     ALERT_MANAGER.clear_alerts()
     _clear_redis()
+    _reset_global_cache_stats()
     yield
     SESSION_VECTOR_STORES.clear()
     main.RAG_INSTANCES.clear()
     VECTOR_STORE_MANAGER.reset_all()
     ALERT_MANAGER.clear_alerts()
     _clear_redis()
+    _reset_global_cache_stats()
     # Clean up test index files
     index_dir = pathlib.Path("data/indexes")
     if index_dir.exists():

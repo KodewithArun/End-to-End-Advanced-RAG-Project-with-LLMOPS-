@@ -74,6 +74,7 @@ def test_chat_success_and_semantic_cache_hit(client):
     data_2 = resp_2.json()
 
     assert data_2["cache_hit"] is True
+    assert data_2.get("cache_tier") in ["L1", "L2"]
     assert data_2["latency_ms"] < 100.0  # Typically 5-15ms
     assert data_2["answer"] == data_1["answer"]
 
@@ -148,3 +149,60 @@ def test_alerts_endpoints_and_anomaly_statistics(client):
     wh_resp = client.post("/api/v1/alerts/webhook", json=wh_payload)
     assert wh_resp.status_code == 200
     assert wh_resp.json()["status"] == "received"
+
+
+def test_cache_stats_and_reset_endpoints(client):
+    """Test GET /api/v1/cache/stats and POST /api/v1/cache/reset."""
+    # 1. Check initial stats
+    resp_init = client.get("/api/v1/cache/stats")
+    assert resp_init.status_code == 200
+    data_init = resp_init.json()
+    for field in [
+        "total_queries", "total_hits", "hits_l1", "hits_l2", "misses",
+        "hit_rate_pct", "cached_entries", "estimated_latency_saved_ms",
+        "estimated_cost_saved_usd", "redis_connected",
+    ]:
+        assert field in data_init
+
+    # 2. Ingest document & trigger chat miss + hit
+    sess_id = "test_cache_stats_flow"
+    content = b"Semantic caching stores embeddings and outputs to avoid expensive LLM re-computation."
+    files = [("files", ("cache_notes.txt", io.BytesIO(content), "text/plain"))]
+    client.post("/api/v1/ingest", files=files, data={"session_id": sess_id})
+
+    # Query 1 (miss)
+    client.post("/api/v1/chat", json={
+        "session_id": sess_id,
+        "query": "What is semantic caching?",
+        "chat_history": [],
+    })
+
+    # Query 2 (exact hit)
+    client.post("/api/v1/chat", json={
+        "session_id": sess_id,
+        "query": "What is semantic caching?",
+        "chat_history": [],
+    })
+
+    # 3. Check stats reflect the queries
+    resp_after = client.get("/api/v1/cache/stats")
+    assert resp_after.status_code == 200
+    data_after = resp_after.json()
+    assert data_after["total_queries"] >= 2
+    assert data_after["total_hits"] >= 1
+    assert data_after["misses"] >= 1
+    assert data_after["hit_rate_pct"] > 0
+
+    # 4. Reset cache telemetry
+    reset_resp = client.post("/api/v1/cache/reset")
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["success"] is True
+
+    # 5. Verify stats reset
+    resp_cleared = client.get("/api/v1/cache/stats")
+    assert resp_cleared.status_code == 200
+    data_cleared = resp_cleared.json()
+    assert data_cleared["total_queries"] == 0
+    assert data_cleared["total_hits"] == 0
+    assert data_cleared["misses"] == 0
+
