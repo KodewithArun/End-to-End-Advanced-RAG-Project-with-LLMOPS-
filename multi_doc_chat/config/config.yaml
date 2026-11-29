@@ -47,7 +47,7 @@ alerting:
 
 rate_limiting:
   enabled: true
-  default_limit: 120
+  default_limit: 60
   window_seconds: 60
 
 api_key_auth:
