@@ -341,10 +341,18 @@ async def chat(request: ChatRequest):
         query=request.query,
     )
 
+    citations = getattr(rag, "last_citations", [])
+    if not citations:
+        try:
+            citations = await rag.aget_citations(request.query, chat_history=history_messages)
+        except Exception:
+            citations = []
+
     return ChatResponse(
         session_id=request.session_id,
         query=request.query,
         answer=answer,
+        citations=citations,
         cache_hit=cache_hit,
         cache_tier=cache_tier,
         latency_ms=round(duration_ms, 2),
@@ -383,7 +391,18 @@ async def chat_stream(request: ChatRequest):
                 cached = rag.cache.lookup_detailed(emb, query=request.query, session_id=request.session_id)
                 if cached:
                     ans, score, matched_q, tier = cached
-                    data = json.dumps({"token": ans, "cached": True, "tier": tier, "done": True})
+                    citations = []
+                    try:
+                        citations = await rag.aget_citations(request.query, chat_history=history_messages)
+                    except Exception:
+                        pass
+                    data = json.dumps({
+                        "token": ans,
+                        "cached": True,
+                        "tier": tier,
+                        "done": True,
+                        "citations": [c.model_dump() for c in citations],
+                    })
                     yield f"data: {data}\n\n"
                     return
 
@@ -402,7 +421,14 @@ async def chat_stream(request: ChatRequest):
                 emb = rag.embeddings.embed_query(request.query)
                 rag.cache.store(request.query, emb, full_ans, session_id=request.session_id)
 
-            yield f"data: {json.dumps({'done': True, 'run_id': stream_run_id})}\n\n"
+            citations = getattr(rag, "last_citations", [])
+            if not citations:
+                try:
+                    citations = await rag.aget_citations(request.query, chat_history=history_messages)
+                except Exception:
+                    citations = []
+
+            yield f"data: {json.dumps({'done': True, 'run_id': stream_run_id, 'citations': [c.model_dump() for c in citations]})}\n\n"
         except Exception as e:
             log.error("Error during streaming response", error=str(e))
             yield f"data: {json.dumps({'token': f'❌ Error: {str(e)}', 'error': str(e), 'done': True})}\n\n"

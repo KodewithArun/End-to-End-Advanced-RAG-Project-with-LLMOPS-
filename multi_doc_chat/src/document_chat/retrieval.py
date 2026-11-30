@@ -1,6 +1,7 @@
 import sys
 import os
 from operator import itemgetter
+from pathlib import Path
 from typing import List, Optional, Dict, Any, AsyncIterator, Iterator
 
 from langchain_core.messages import BaseMessage
@@ -13,7 +14,7 @@ from multi_doc_chat.observability import build_run_config, record_cache_hit_trac
 from multi_doc_chat.exception.custom_exception import DocumentPortalException
 from multi_doc_chat.logger import GLOBAL_LOGGER as log
 from multi_doc_chat.prompts.prompt_library import PROMPT_REGISTRY
-from multi_doc_chat.model.models import PromptType, ChatAnswer
+from multi_doc_chat.model.models import PromptType, ChatAnswer, SourceCitation
 from multi_doc_chat.src.document_ingestion.data_ingestion import SESSION_VECTOR_STORES, get_session_vector_store
 
 
@@ -44,6 +45,8 @@ class ConversationalRAG:
             # Initialize semantic cache
             self.cache = SemanticCache.from_config(similarity_threshold=cache_threshold) if enable_cache else None
             self.last_cache_hit = {"hit": False, "tier": None}
+            self.last_citations: List[SourceCitation] = []
+            self.last_retrieved_docs: List[Any] = []
 
             # Load prompts
             self.contextualize_prompt: ChatPromptTemplate = PROMPT_REGISTRY[
@@ -350,8 +353,77 @@ class ConversationalRAG:
         return str(await rewriter.ainvoke(payload))
 
     @staticmethod
-    def _format_docs(docs) -> str:
-        return "\n\n".join(getattr(d, "page_content", str(d)) for d in docs)
+    def _extract_citations(docs: List[Any]) -> List[SourceCitation]:
+        citations: List[SourceCitation] = []
+        seen = set()
+        for doc in docs:
+            meta = getattr(doc, "metadata", {}) or {}
+            source_raw = meta.get("original_filename") or meta.get("filename") or meta.get("source") or "Document"
+            filename = Path(str(source_raw)).name
+
+            page_val = meta.get("page")
+            if page_val is not None:
+                try:
+                    # PDF page numbers in PyPDFLoader are 0-indexed; display as 1-indexed
+                    page_num = int(page_val) + 1
+                except (ValueError, TypeError):
+                    page_num = None
+            else:
+                page_raw = meta.get("page_number")
+                if page_raw is not None:
+                    try:
+                        page_num = int(page_raw)
+                    except (ValueError, TypeError):
+                        page_num = None
+                else:
+                    page_num = None
+
+            content = (getattr(doc, "page_content", "") or "").strip()
+            clean_snippet = " ".join(content.split())
+            if len(clean_snippet) > 240:
+                clean_snippet = clean_snippet[:240].rstrip() + "..."
+
+            dedup_key = (filename, page_num, clean_snippet[:60])
+            if dedup_key not in seen:
+                seen.add(dedup_key)
+                citations.append(
+                    SourceCitation(
+                        source=filename,
+                        page=page_num,
+                        snippet=clean_snippet,
+                    )
+                )
+        return citations
+
+    def _process_and_format_docs(self, docs) -> str:
+        doc_list = list(docs or [])
+        self.last_retrieved_docs = doc_list
+        self.last_citations = self._extract_citations(doc_list)
+        return "\n\n".join(getattr(d, "page_content", str(d)) for d in doc_list)
+
+    def get_citations(self, user_input: str, chat_history: Optional[List[BaseMessage]] = None) -> List[SourceCitation]:
+        """Extract citations and page numbers for the documents relevant to user_input."""
+        if self.retriever is None:
+            return getattr(self, "last_citations", [])
+        try:
+            resolved_query = self._rewrite_query(user_input, chat_history or [])
+            docs = self.retriever.invoke(resolved_query)
+            return self._extract_citations(docs)
+        except Exception as e:
+            log.debug("Citation extraction notice", error=str(e))
+            return getattr(self, "last_citations", [])
+
+    async def aget_citations(self, user_input: str, chat_history: Optional[List[BaseMessage]] = None) -> List[SourceCitation]:
+        """Asynchronously extract citations and page numbers for documents relevant to user_input."""
+        if self.retriever is None:
+            return getattr(self, "last_citations", [])
+        try:
+            resolved_query = await self._arewrite_query(user_input, chat_history or [])
+            docs = await self.retriever.ainvoke(resolved_query)
+            return self._extract_citations(docs)
+        except Exception as e:
+            log.debug("Async citation extraction notice", error=str(e))
+            return getattr(self, "last_citations", [])
 
     def _build_lcel_chain(self):
         try:
@@ -383,7 +455,7 @@ class ConversationalRAG:
             retrieve_docs = (
                 route_query
                 | self.retriever.with_config(run_name="InMemoryVectorRetriever")
-                | self._format_docs
+                | self._process_and_format_docs
             ).with_config(run_name="Document_Retriever")
 
             # 3) Generate final answer
