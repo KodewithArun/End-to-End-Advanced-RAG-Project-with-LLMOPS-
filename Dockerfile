@@ -10,12 +10,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install uv from the official Astral image
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Environment settings
+# Environment settings (Default to HF Spaces port 7860, overrideable via $PORT)
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
-    PORT=8000
+    PORT=7860
 
 # Install Python dependencies first for optimal Docker layer caching
 COPY pyproject.toml uv.lock README.md ./
@@ -31,15 +31,16 @@ COPY templates ./templates
 COPY main.py ./
 COPY data/agentic_ai.txt data/NIPS-2017-attention-is-all-you-need-Paper.pdf ./data/
 
-# Ensure runtime directories exist
-RUN mkdir -p /app/data /app/logs
+# Ensure runtime directories exist with full write permissions for non-root users (including HF UID 1000)
+RUN mkdir -p /app/data /app/logs && chmod -R 777 /app/data /app/logs /tmp
 
-# Expose FastAPI service port
+# Expose service ports (7860 for Hugging Face Spaces, 8000 for local docker)
+EXPOSE 7860
 EXPOSE 8000
 
-# Container healthcheck
+# Container healthcheck using dynamic $PORT
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost:8000/healthz || exit 1
+    CMD curl -f http://localhost:${PORT:-7860}/healthz || exit 1
 
-# Start Uvicorn application server
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Start Uvicorn application server honoring $PORT
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-7860}"]

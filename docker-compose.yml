@@ -13,6 +13,7 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
       - QDRANT_URL=http://qdrant:6333
+      - PORT=8000
       - PYTHONUNBUFFERED=1
     depends_on:
       redis:

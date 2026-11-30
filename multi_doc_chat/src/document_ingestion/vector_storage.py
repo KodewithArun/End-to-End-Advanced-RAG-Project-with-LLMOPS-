@@ -60,12 +60,14 @@ class VectorStoreManager:
         self,
         backend: str = "qdrant",
         qdrant_url: Optional[str] = None,
+        qdrant_api_key: Optional[str] = None,
         local_path: str = "data/qdrant",
         collection_name: str = "documents_knowledge_base",
         embeddings: Optional[Embeddings] = None,
     ):
         self.backend = backend.lower()
         self.qdrant_url = qdrant_url
+        self.qdrant_api_key = qdrant_api_key
         self.local_path = local_path
         self.collection_name = collection_name
         self.embeddings = embeddings or ModelLoader().load_embeddings()
@@ -84,9 +86,11 @@ class VectorStoreManager:
             cfg = load_config().get("vector_storage", {})
             import os
             url = os.getenv("QDRANT_URL") or cfg.get("qdrant_url")
+            api_key = os.getenv("QDRANT_API_KEY") or cfg.get("qdrant_api_key")
             return cls(
                 backend=cfg.get("backend", "qdrant"),
                 qdrant_url=url,
+                qdrant_api_key=api_key,
                 local_path=cfg.get("local_path", "data/qdrant"),
                 collection_name=cfg.get("collection_name", "documents_knowledge_base"),
                 embeddings=embeddings,
@@ -119,7 +123,12 @@ class VectorStoreManager:
         try:
             if self.qdrant_url:
                 log.info("Connecting to remote Qdrant server", url=self.qdrant_url)
-                self.client = QdrantClient(url=self.qdrant_url, timeout=5.0, check_compatibility=False)
+                self.client = QdrantClient(
+                    url=self.qdrant_url,
+                    api_key=self.qdrant_api_key,
+                    timeout=10.0,
+                    check_compatibility=False,
+                )
                 # Test connection
                 self.client.get_collections()
             else:

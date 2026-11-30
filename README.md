@@ -1,3 +1,13 @@
+---
+title: End-to-End Advanced RAG Project with LLMOps
+emoji: 🧠
+colorFrom: indigo
+colorTo: blue
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # 🚀 End-to-End Advanced RAG Project with LLMOps
 
 [![CI & Container Deployment](https://github.com/KodewithArun/End-to-End-Advanced-RAG-Project-with-LLMOPS-/actions/workflows/ci.yml/badge.svg)](https://github.com/KodewithArun/End-to-End-Advanced-RAG-Project-with-LLMOPS-/actions)
