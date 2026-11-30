@@ -640,6 +640,7 @@
                             <span>Synthesizing response from documents...</span>
                         </span>
                     </div>
+                    <div class="sources-container mt-4 pt-3.5 border-t border-zinc-100 hidden"></div>
                 </div>`;
             chatMessages.appendChild(div);
             chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -686,6 +687,79 @@
             }
         };
 
+        window.toggleCitationExcerpt = function(headerElem) {
+            const card = headerElem.closest(".citation-item");
+            const excerpt = card.querySelector(".citation-excerpt");
+            const chevron = card.querySelector(".chevron-icon");
+            if (excerpt) {
+                const isHidden = excerpt.classList.contains("hidden");
+                if (isHidden) {
+                    excerpt.classList.remove("hidden");
+                    if (chevron) chevron.classList.add("rotate-180");
+                } else {
+                    excerpt.classList.add("hidden");
+                    if (chevron) chevron.classList.remove("rotate-180");
+                }
+            }
+        };
+
+        function renderCitations(respDiv, citations) {
+            const container = respDiv.querySelector(".sources-container");
+            if (!container) return;
+            if (!citations || citations.length === 0) {
+                container.classList.add("hidden");
+                return;
+            }
+
+            container.classList.remove("hidden");
+            const count = citations.length;
+            const uniqueDocs = new Set(citations.map(c => c.source)).size;
+
+            let chipsHtml = "";
+            citations.forEach((c) => {
+                const safeName = escapeHtml(c.source);
+                const pageLabel = (c.page !== null && c.page !== undefined)
+                    ? `<span class="bg-blue-100/90 text-blue-800 border border-blue-200 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold">p. ${c.page}</span>`
+                    : `<span class="bg-zinc-200/80 text-zinc-700 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium">sec</span>`;
+                const safeSnippet = escapeHtml(c.snippet || "Passage retrieved from document context.");
+
+                chipsHtml += `
+                    <div class="citation-item flex flex-col bg-zinc-50 hover:bg-zinc-100/80 border border-zinc-200 rounded-xl p-2.5 transition text-xs shadow-2xs">
+                        <div class="flex items-center justify-between gap-2 cursor-pointer select-none" onclick="toggleCitationExcerpt(this)">
+                            <div class="flex items-center gap-2 truncate min-w-0">
+                                <svg class="w-3.5 h-3.5 text-zinc-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                                </svg>
+                                <span class="font-mono font-semibold text-zinc-800 truncate" title="${safeName}">${safeName}</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                ${pageLabel}
+                                <svg class="w-3.5 h-3.5 text-zinc-400 hover:text-zinc-700 transition-transform duration-200 chevron-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                </svg>
+                            </div>
+                        </div>
+                        <div class="citation-excerpt mt-2 pt-2 border-t border-zinc-200/60 text-zinc-600 text-[11px] leading-relaxed hidden">
+                            <span class="font-semibold text-zinc-700">Context Passage:</span> &ldquo;${safeSnippet}&rdquo;
+                        </div>
+                    </div>`;
+            });
+
+            container.innerHTML = `
+                <div class="flex items-center justify-between mb-2.5">
+                    <div class="flex items-center gap-1.5 text-xs font-bold text-zinc-800">
+                        <svg class="w-4 h-4 text-zinc-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+                        </svg>
+                        <span>Verified Sources &amp; Citations</span>
+                    </div>
+                    <span class="text-[11px] font-mono font-medium text-zinc-600 bg-zinc-100 border border-zinc-200 px-2 py-0.5 rounded-md">${count} passage(s) &bull; ${uniqueDocs} doc(s)</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    ${chipsHtml}
+                </div>`;
+        }
+
         async function executeSyncChat(query) {
             const respDiv = createResponseElement();
             const contentDiv = respDiv.querySelector(".chat-content");
@@ -704,6 +778,9 @@
                         respDiv.setAttribute("data-run-id", data.run_id);
                     }
                     contentDiv.innerHTML = marked.parse(data.answer);
+                    if (data.citations && data.citations.length > 0) {
+                        renderCitations(respDiv, data.citations);
+                    }
                     if (data.cache_hit) {
                         const tierLabel = data.cache_tier === "L1" ? "⚡ L1 Exact Cache" : "🧠 L2 Semantic Cache";
                         const tierClass = data.cache_tier === "L1"
@@ -737,6 +814,7 @@
             let cachedTier = null;
             let firstChunkReceived = false;
             let streamRunId = null;
+            let streamCitations = [];
             const t0 = performance.now();
 
             try {
@@ -770,6 +848,9 @@
                                     streamRunId = parsed.run_id;
                                     respDiv.setAttribute("data-run-id", streamRunId);
                                 }
+                                if (parsed.citations) {
+                                    streamCitations = parsed.citations;
+                                }
                                 if (parsed.token) {
                                     if (!firstChunkReceived) {
                                         firstChunkReceived = true;
@@ -797,6 +878,9 @@
                 if (!fullText.trim()) {
                     contentDiv.innerHTML = `<div class="p-4 bg-zinc-50 border border-zinc-200 rounded-xl text-zinc-600 text-sm">No matching passages found. Please ensure documents have been indexed.</div>`;
                 } else {
+                    if (streamCitations && streamCitations.length > 0) {
+                        renderCitations(respDiv, streamCitations);
+                    }
                     if (isCached) {
                         const tierLabel = cachedTier === "L1" ? "⚡ L1 Exact Cache" : "🧠 L2 Semantic Cache";
                         const tierClass = cachedTier === "L1"

@@ -17,6 +17,12 @@ class ChatMessage(BaseModel):
     content: str = Field(description="Content of the message")
 
 
+class SourceCitation(BaseModel):
+    source: str = Field(description="Filename or identifier of the source document")
+    page: Optional[int] = Field(default=None, description="1-indexed page number if available (e.g. for PDFs)")
+    snippet: str = Field(default="", description="Relevant text passage snippet from the document chunk")
+
+
 class ChatRequest(BaseModel):
     session_id: str = Field(default="default", description="Session identifier for multi-user isolation")
     query: str = Field(..., description="User question")
@@ -27,6 +33,7 @@ class ChatResponse(BaseModel):
     session_id: str
     query: str
     answer: str
+    citations: List[SourceCitation] = Field(default=[], description="Source document citations with page numbers and excerpts")
     cache_hit: bool = False
     cache_tier: Optional[str] = None
     latency_ms: float

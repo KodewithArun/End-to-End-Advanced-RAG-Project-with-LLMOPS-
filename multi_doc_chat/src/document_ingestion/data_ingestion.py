@@ -236,6 +236,22 @@ class ChatIngestor:
 
             chunks = self._split(docs, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
+            # Preserve human-readable original filenames in chunk metadata
+            name_map = {}
+            for uf, p in zip(uploaded_files, paths):
+                orig = getattr(uf, "filename", getattr(uf, "name", None))
+                if orig:
+                    clean_orig = Path(orig).name
+                    name_map[str(p)] = clean_orig
+                    name_map[p.name] = clean_orig
+
+            for chunk in chunks:
+                src = chunk.metadata.get("source", "")
+                orig = name_map.get(str(src)) or name_map.get(Path(str(src)).name)
+                if orig:
+                    chunk.metadata["original_filename"] = orig
+                    chunk.metadata["filename"] = orig
+
             # Security Inspection: Defang indirect prompt injections before indexing
             chunks, warnings = audit_and_sanitize_documents(chunks)
             self.security_warnings = warnings
